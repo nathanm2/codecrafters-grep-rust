@@ -1,8 +1,8 @@
-#![allow(dead_code)]
-
 use std::env;
 use std::io;
 use std::process;
+use std::process::ExitCode;
+use thiserror::Error;
 
 enum RegexElem {
     Literal(char),
@@ -20,39 +20,25 @@ impl RegexElem {
     }
 }
 
-#[derive(Debug)]
-enum PatternError {
-    Empty,
-    UnknownEscape(usize),
-    TruncatedEscape,
+#[derive(Error, Debug)]
+enum RegexError {
+    #[error("Trailing backslash")]
+    TrailingBackslash,
 }
 
-#[derive(Debug)]
-enum RegexError<'a> {
-    BadPattern {
-        pattern: &'a str,
-        reason: PatternError,
-    },
-}
+type RegexResult<X> = Result<X, RegexError>;
 
-type RegexResult<'a, X> = Result<X, RegexError<'a>>;
-
-fn parse_pattern(pattern: &str) -> RegexResult<'_, Vec<RegexElem>> {
+fn parse_pattern(pattern: &str) -> RegexResult<Vec<RegexElem>> {
     let mut result = Vec::new();
     let mut escape = false;
-    for (idx, ch) in pattern.chars().enumerate() {
+    for (_idx, ch) in pattern.chars().enumerate() {
         if escape {
             escape = false;
             result.push(match ch {
                 'd' => RegexElem::DigitClass,
                 'w' => RegexElem::AlphaNumericClass,
                 '\\' => RegexElem::Literal('\\'),
-                _ => {
-                    return Err(RegexError::BadPattern {
-                        pattern,
-                        reason: PatternError::UnknownEscape(idx),
-                    });
-                }
+                x => RegexElem::Literal(x),
             });
         } else {
             match ch {
@@ -67,37 +53,22 @@ fn parse_pattern(pattern: &str) -> RegexResult<'_, Vec<RegexElem>> {
     }
 
     if escape {
-        return Err(RegexError::BadPattern {
-            pattern,
-            reason: PatternError::TruncatedEscape,
-        });
-    }
-
-    if result.is_empty() {
-        return Err(RegexError::BadPattern {
-            pattern,
-            reason: PatternError::Empty,
-        });
+        return Err(RegexError::TrailingBackslash);
     }
 
     Ok(result)
 }
 
-fn match_pattern<'a>(input_line: &'a str, pattern: &'a str) -> RegexResult<'a, bool> {
-    let pattern = parse_pattern(pattern)?;
-    let span = pattern.len();
+fn match_pattern(input_line: &str, pattern_line: &str) -> RegexResult<bool> {
+    let pattern = parse_pattern(pattern_line)?;
     let input: Vec<char> = input_line.chars().collect();
 
-    for start in 0..=input.len() - span {
-        let mut found = true;
-        for j in 0..span {
-            if pattern[j].is_match(input[start + j]) == false {
-                found = false;
-                break;
-            }
-        }
-
-        if found {
+    for base in 0..=input.len() - pattern.len() {
+        if pattern
+            .iter()
+            .enumerate()
+            .all(|(i, elem)| elem.is_match(input[base + i]))
+        {
             return Ok(true);
         }
     }
@@ -105,8 +76,7 @@ fn match_pattern<'a>(input_line: &'a str, pattern: &'a str) -> RegexResult<'a, b
     Ok(false)
 }
 
-// Usage: echo <input_text> | your_program.sh -E <pattern>
-fn main() {
+fn main() -> Result<ExitCode, RegexError> {
     if env::args().nth(1).unwrap() != "-E" {
         println!("Expected first argument to be '-E'");
         process::exit(1);
@@ -117,10 +87,10 @@ fn main() {
 
     io::stdin().read_line(&mut input_line).unwrap();
 
-    // TODO: Uncomment the code below to pass the first stage
-    if match_pattern(&input_line, &pattern).unwrap() {
-        process::exit(0)
+    let code = if match_pattern(&input_line, &pattern)? {
+        ExitCode::SUCCESS
     } else {
-        process::exit(1)
-    }
+        ExitCode::FAILURE
+    };
+    Ok(code)
 }
