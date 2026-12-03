@@ -15,7 +15,7 @@ impl RegexElem {
         match self {
             RegexElem::Literal(c) => ch == *c,
             RegexElem::DigitClass => ch.is_ascii_digit(),
-            RegexElem::AlphaNumericClass => ch.is_ascii_alphabetic() || ch == '_',
+            RegexElem::AlphaNumericClass => ch.is_ascii_alphanumeric() || ch == '_',
         }
     }
 }
