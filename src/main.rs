@@ -7,6 +7,7 @@ use std::process;
 enum RegexElem {
     Literal(char),
     DigitClass,
+    AlphaNumericClass,
 }
 
 impl RegexElem {
@@ -14,6 +15,7 @@ impl RegexElem {
         match self {
             RegexElem::Literal(c) => ch == *c,
             RegexElem::DigitClass => ch.is_ascii_digit(),
+            RegexElem::AlphaNumericClass => ch.is_ascii_alphabetic() || ch == '_',
         }
     }
 }
@@ -43,6 +45,7 @@ fn parse_pattern(pattern: &str) -> RegexResult<'_, Vec<RegexElem>> {
             escape = false;
             result.push(match ch {
                 'd' => RegexElem::DigitClass,
+                'w' => RegexElem::AlphaNumericClass,
                 '\\' => RegexElem::Literal('\\'),
                 _ => {
                     return Err(RegexError::BadPattern {
