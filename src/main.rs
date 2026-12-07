@@ -24,7 +24,10 @@ enum RegexElem {
     Escape(char),
     DigitClass,
     AlphaNumericClass,
-    Group { elems: Vec<RegexSpan> },
+    Group {
+        positive: bool,
+        elems: Vec<RegexSpan>,
+    },
 }
 
 impl RegexElem {
@@ -34,7 +37,9 @@ impl RegexElem {
             RegexElem::Escape(c) => ch == *c,
             RegexElem::DigitClass => ch.is_ascii_digit(),
             RegexElem::AlphaNumericClass => ch.is_ascii_alphanumeric() || ch == '_',
-            RegexElem::Group { elems } => elems.iter().any(|x| x.is_match(ch)),
+            RegexElem::Group { positive, elems } => {
+                !(elems.iter().any(|x| x.is_match(ch)) ^ positive)
+            }
         }
     }
 }
@@ -73,12 +78,18 @@ impl RegexParser {
 
     fn finish_group(&mut self, elem: RegexSpan) -> RegexResult<()> {
         if let Some(pos) = self.group_pos {
-            let group = RegexElem::Group {
-                elems: self.elems.split_off(pos),
-            };
             let span = elem.pos - pos;
+            let mut group_elems = self.elems.split_off(pos);
+            let mut positive = true;
+            if group_elems.len() > 0 && matches!(group_elems[0].elem, RegexElem::Literal('^')) {
+                positive = false;
+                group_elems.swap_remove(0);
+            }
             self.elems.push(RegexSpan {
-                elem: group,
+                elem: RegexElem::Group {
+                    positive,
+                    elems: group_elems,
+                },
                 pos,
                 span,
             });
