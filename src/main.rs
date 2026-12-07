@@ -91,8 +91,8 @@ impl RegexParser {
 
     fn process(&mut self, elem: RegexSpan) -> RegexResult<()> {
         match &elem.elem {
-            RegexElem::Literal('(') => self.start_group()?,
-            RegexElem::Literal(')') => self.finish_group(elem)?,
+            RegexElem::Literal('[') => self.start_group()?,
+            RegexElem::Literal(']') => self.finish_group(elem)?,
             _ => self.elems.push(elem),
         }
         Ok(())
