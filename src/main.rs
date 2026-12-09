@@ -11,6 +11,7 @@ enum RegexElem {
     DigitClass,
     AlphaNumericClass,
     StartAnchor,
+    EndAnchor,
     Group {
         positive: bool,
         elems: Vec<RegexNode>,
@@ -28,18 +29,21 @@ struct RegexNode {
 impl RegexNode {
     fn is_match(&self, input: &[char], pos: usize) -> Option<usize> {
         match &self.elem {
-            RegexElem::Literal(c) => (input[pos] == *c).then_some(1),
-            RegexElem::Escape(c) => (input[pos] == *c).then_some(1),
-            RegexElem::DigitClass => input[pos].is_ascii_digit().then_some(1),
-            RegexElem::AlphaNumericClass => {
-                let ch = input[pos];
-                (ch.is_ascii_alphanumeric() || ch == '_').then_some(1)
-            }
-            RegexElem::Group { positive, elems } => {
-                let found = elems.iter().any(|e| e.is_match(input, pos).is_some());
-                (!(found ^ positive)).then_some(1)
-            }
+            RegexElem::Literal(c) => (input.get(pos) == Some(c)).then_some(1),
+            RegexElem::Escape(c) => (input.get(pos) == Some(c)).then_some(1),
+            RegexElem::DigitClass => input
+                .get(pos)
+                .is_some_and(|ch| ch.is_ascii_digit())
+                .then_some(1),
+            RegexElem::AlphaNumericClass => input
+                .get(pos)
+                .is_some_and(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+                .then_some(1),
+            RegexElem::Group { positive, elems } => (pos < input.len()
+                && elems.iter().any(|e| e.is_match(input, pos).is_some()) == *positive)
+                .then_some(1),
             RegexElem::StartAnchor => (pos == 0).then_some(0),
+            RegexElem::EndAnchor => (pos == input.len()).then_some(0),
         }
     }
 }
@@ -55,7 +59,7 @@ enum GrepError {
 type GrepResult<X> = Result<X, GrepError>;
 
 struct RegexBuilder {
-    elems: Vec<RegexNode>,
+    nodes: Vec<RegexNode>,
     group_start: Option<usize>,
     escape_start: Option<usize>,
 }
@@ -63,7 +67,7 @@ struct RegexBuilder {
 impl RegexBuilder {
     fn new() -> Self {
         RegexBuilder {
-            elems: Vec::new(),
+            nodes: Vec::new(),
             group_start: None,
             escape_start: None,
         }
@@ -73,32 +77,36 @@ impl RegexBuilder {
         if let Some(offset) = self.group_start {
             Err(GrepError::UnmatchedGroup(offset))
         } else {
-            self.group_start = Some(self.elems.len());
+            self.group_start = Some(self.nodes.len());
             Ok(())
         }
     }
 
     fn finish_group(&mut self, node: RegexNode) -> GrepResult<()> {
-        if let Some(pos) = self.group_start {
-            let span = node.pattern_start - pos;
-            let mut group_elems = self.elems.split_off(pos);
-            let mut positive = true;
-            if group_elems.len() > 0 && matches!(group_elems[0].elem, RegexElem::Literal('^')) {
-                positive = false;
-                group_elems.swap_remove(0);
-            }
-            self.elems.push(RegexNode {
-                elem: RegexElem::Group {
-                    positive,
-                    elems: group_elems,
-                },
-                pattern_start: pos,
-                pattern_len: span,
-            });
-            self.group_start = None;
-        } else {
-            self.elems.push(node);
+        let Some(pos) = self.group_start.take() else {
+            self.nodes.push(node);
+            return Ok(());
+        };
+
+        let mut group_elems = self.nodes.split_off(pos);
+        let positive = !matches!(
+            group_elems.first().map(|n| &n.elem),
+            Some(RegexElem::Literal('^'))
+        );
+
+        if positive {
+            group_elems.swap_remove(1);
         }
+
+        self.nodes.push(RegexNode {
+            elem: RegexElem::Group {
+                positive,
+                elems: group_elems,
+            },
+            pattern_start: pos,
+            pattern_len: node.pattern_start - pos,
+        });
+
         Ok(())
     }
 
@@ -111,7 +119,7 @@ impl RegexBuilder {
             }
             _ => {}
         }
-        self.elems.push(node);
+        self.nodes.push(node);
         Ok(())
     }
 
@@ -140,7 +148,7 @@ impl RegexBuilder {
         }
     }
 
-    fn finish(self) -> GrepResult<Vec<RegexNode>> {
+    fn finish(mut self) -> GrepResult<Vec<RegexNode>> {
         if self.escape_start.is_some() {
             return Err(GrepError::TrailingBackslash);
         }
@@ -149,7 +157,13 @@ impl RegexBuilder {
             return Err(GrepError::UnmatchedGroup(pos));
         }
 
-        Ok(self.elems)
+        if let Some(last) = self.nodes.last_mut() {
+            if matches!(last.elem, RegexElem::Literal('$')) {
+                last.elem = RegexElem::EndAnchor;
+            }
+        }
+
+        Ok(self.nodes)
     }
 
     fn parse(pattern: &str) -> GrepResult<Regex> {
@@ -187,11 +201,6 @@ impl Regex {
         // Did we finish?
         if node_idx >= self.nodes.len() {
             return true;
-        }
-
-        // Did we run out of input characters?
-        if input_pos >= input.len() {
-            return false;
         }
 
         if let Some(offset) = self.nodes[node_idx].is_match(input, input_pos) {
