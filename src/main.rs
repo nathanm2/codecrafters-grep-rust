@@ -16,6 +16,51 @@ enum RegexElem {
         positive: bool,
         elems: Vec<RegexNode>,
     },
+    Quantifier(Quantifier),
+}
+
+#[derive(Debug)]
+struct Quantifier {
+    min: usize,
+    max: Option<usize>,
+    node: Box<RegexNode>,
+}
+
+enum Match {
+    Single {
+        span: usize,
+    },
+    Multiple {
+        zero: bool,
+        span: usize,
+        count: usize,
+    },
+}
+
+impl Match {
+    fn span(&self) -> usize {
+        match self {
+            Match::Single { span } => *span,
+            Match::Multiple { span, count, .. } => span * count,
+        }
+    }
+
+    fn pop(&mut self) -> Option<usize> {
+        match self {
+            Match::Single { .. } => None,
+            Match::Multiple { zero, count, .. } => {
+                if *count > 0_usize {
+                    *count -= 1;
+                    Some(self.span())
+                } else if *zero {
+                    *zero = false;
+                    Some(0)
+                } else {
+                    None
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -27,24 +72,55 @@ struct RegexNode {
 }
 
 impl RegexNode {
-    fn is_match(&self, input: &[char], pos: usize) -> Option<usize> {
+    fn is_match(&self, input: &[char], start: usize) -> Option<Match> {
         match &self.elem {
-            RegexElem::Literal(c) => (input.get(pos) == Some(c)).then_some(1),
-            RegexElem::Escape(c) => (input.get(pos) == Some(c)).then_some(1),
+            RegexElem::Literal(c) => {
+                (input.get(start) == Some(c)).then_some(Match::Single { span: 1 })
+            }
+            RegexElem::Escape(c) => {
+                (input.get(start) == Some(c)).then_some(Match::Single { span: 1 })
+            }
             RegexElem::DigitClass => input
-                .get(pos)
+                .get(start)
                 .is_some_and(|ch| ch.is_ascii_digit())
-                .then_some(1),
+                .then_some(Match::Single { span: 1 }),
             RegexElem::AlphaNumericClass => input
-                .get(pos)
+                .get(start)
                 .is_some_and(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
-                .then_some(1),
-            RegexElem::Group { positive, elems } => (pos < input.len()
-                && elems.iter().any(|e| e.is_match(input, pos).is_some()) == *positive)
-                .then_some(1),
-            RegexElem::StartAnchor => (pos == 0).then_some(0),
-            RegexElem::EndAnchor => (pos == input.len()).then_some(0),
+                .then_some(Match::Single { span: 1 }),
+            RegexElem::Group { positive, elems } => (start < input.len()
+                && elems.iter().any(|e| e.is_match(input, start).is_some()) == *positive)
+                .then_some(Match::Single { span: 1 }),
+            RegexElem::StartAnchor => (start == 0).then_some(Match::Single { span: 0 }),
+            RegexElem::EndAnchor => (start == input.len()).then_some(Match::Single { span: 0 }),
+            RegexElem::Quantifier(q) => q.is_match(input, start),
         }
+    }
+}
+
+impl Quantifier {
+    fn is_match(&self, input: &[char], start: usize) -> Option<Match> {
+        let mut pos = start;
+        let mut count = 0;
+        let mut first_span = None;
+
+        while let Some(m) = self.node.is_match(input, pos) {
+            let span = m.span();
+            assert_eq!(*first_span.get_or_insert(span), span);
+
+            count += 1;
+            pos += span;
+
+            if span == 0 || self.max.is_some_and(|x| x == count) {
+                break;
+            }
+        }
+
+        (count >= self.min).then_some(Match::Multiple {
+            zero: self.min == 0,
+            span: first_span.unwrap_or(0),
+            count,
+        })
     }
 }
 
@@ -110,6 +186,31 @@ impl RegexBuilder {
         Ok(())
     }
 
+    fn push_quantifier(
+        &mut self,
+        min: usize,
+        max: Option<usize>,
+        node: RegexNode,
+    ) -> GrepResult<()> {
+        if let Some(pred) = self.nodes.pop() {
+            let pattern_start = pred.pattern_start;
+            let pattern_len = pred.pattern_len + node.pattern_len;
+            let elem = RegexElem::Quantifier(Quantifier {
+                min,
+                max,
+                node: Box::new(pred),
+            });
+            self.nodes.push(RegexNode {
+                elem,
+                pattern_start,
+                pattern_len,
+            });
+        } else {
+            self.nodes.push(node);
+        }
+        Ok(())
+    }
+
     fn process_node(&mut self, mut node: RegexNode) -> GrepResult<()> {
         match &node.elem {
             RegexElem::Literal('[') => return self.start_group(),
@@ -117,6 +218,7 @@ impl RegexBuilder {
             RegexElem::Literal('^') if node.pattern_start == 0 => {
                 node.elem = RegexElem::StartAnchor;
             }
+            RegexElem::Literal('+') => return self.push_quantifier(1, None, node),
             _ => {}
         }
         self.nodes.push(node);
@@ -198,15 +300,23 @@ impl Regex {
     }
 
     fn match_inner(&self, input: &[char], input_pos: usize, node_idx: usize) -> bool {
-        // Did we finish?
         if node_idx >= self.nodes.len() {
             return true;
         }
 
-        if let Some(offset) = self.nodes[node_idx].is_match(input, input_pos) {
-            self.match_inner(input, input_pos + offset, node_idx + 1)
-        } else {
-            false
+        let Some(mut m) = self.nodes[node_idx].is_match(input, input_pos) else {
+            return false;
+        };
+
+        let mut next_pos = input_pos + m.span();
+        loop {
+            if self.match_inner(input, next_pos, node_idx + 1) {
+                return true;
+            }
+            let Some(pos) = m.pop() else {
+                return false;
+            };
+            next_pos = input_pos + pos;
         }
     }
 }
