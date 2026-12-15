@@ -17,6 +17,7 @@ enum RegexElem {
         elems: Vec<RegexNode>,
     },
     Quantifier(Quantifier),
+    Wildcard,
 }
 
 #[derive(Debug)]
@@ -94,6 +95,10 @@ impl RegexNode {
             RegexElem::StartAnchor => (start == 0).then_some(Match::Single { span: 0 }),
             RegexElem::EndAnchor => (start == input.len()).then_some(Match::Single { span: 0 }),
             RegexElem::Quantifier(q) => q.is_match(input, start),
+            RegexElem::Wildcard => input
+                .get(start)
+                .is_some_and(|ch| *ch != '\n')
+                .then_some(Match::Single { span: 1 }),
         }
     }
 }
@@ -220,6 +225,9 @@ impl RegexBuilder {
             }
             RegexElem::Literal('+') => return self.push_quantifier(1, None, node),
             RegexElem::Literal('?') => return self.push_quantifier(0, Some(1), node),
+            RegexElem::Literal('.') => {
+                node.elem = RegexElem::Wildcard;
+            }
             _ => {}
         }
         self.nodes.push(node);
