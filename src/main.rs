@@ -219,6 +219,7 @@ impl RegexBuilder {
                 node.elem = RegexElem::StartAnchor;
             }
             RegexElem::Literal('+') => return self.push_quantifier(1, None, node),
+            RegexElem::Literal('?') => return self.push_quantifier(0, Some(1), node),
             _ => {}
         }
         self.nodes.push(node);
